@@ -11,3 +11,4 @@ asyncio
 pydantic
 httpx
 google-cloud-aiplatform[agent_engines, adk]==1.115.0
+google-cloud-modelarmor

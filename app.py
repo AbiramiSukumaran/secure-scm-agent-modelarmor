@@ -18,6 +18,9 @@ from google import adk
 import gc
 import threading
 import pprint
+from google.cloud import modelarmor_v1 # New Import
+from google.api_core.client_options import ClientOptions
+from google.genai import types as genai_types
 
 load_dotenv()
 app = Flask(__name__)
@@ -34,6 +37,7 @@ APPL_NAME = "SupplyChainOrchestrator"
 APP_NAME=os.environ["REASONING_ENGINE_APP_NAME"]
 USER_ID = "default_user"
 AGENT_ENGINE_ID=os.environ["AGENT_ENGINE_ID"]
+MODEL_ARMOR_TEMPLATE_ID=os.environ["MODEL_ARMOR_TEMPLATE_ID"]
 
 client = vertexai.Client(
   project=GOOGLE_CLOUD_PROJECT,
@@ -46,6 +50,53 @@ tools = toolbox.load_toolset(TOOLBOX_TOOLSET)
 
 # --- ADK CALLBACKS (Narrative Engine) ---
 execution_logs = []
+
+# --- MODEL ARMOR CONFIGURATION ---
+# REQUIRED: Point the client to the regional REP (Regional Endpoint)
+# Check if you region is set to us-central1 in the Model Armor config, if not change here as well:
+endpoint = "modelarmor.us-central1.rep.googleapis.com"
+
+#ma_client = modelarmor_v1.ModelArmorClient(client_options=client_options)
+ma_client = modelarmor_v1.ModelArmorClient(
+    client_options=ClientOptions(api_endpoint=endpoint)
+)
+
+try:
+    # This checks if the template is even visible to your current credentials
+    template = ma_client.get_template(name=MODEL_ARMOR_TEMPLATE_ID)
+    print(f"✅ Success! Template found: {template.name}")
+except Exception as e:
+    print(f"❌ Failed to find template: {e}")
+
+
+def sanitize_with_model_armor(text, user_id):
+    """
+    Sends text to Model Armor for inspection based on the security template.
+    """
+
+
+    try:
+        request_ma = modelarmor_v1.types.SanitizeUserPromptRequest(
+            name=MODEL_ARMOR_TEMPLATE_ID,
+            user_prompt_data=modelarmor_v1.types.DataItem(text=text),
+           # user_id=user_id
+        )
+        response = ma_client.sanitize_user_prompt(request=request_ma)
+        # Check if the content was blocked/filtered
+        #if response.sanitization_result.filter_match_state == modelarmor_v1.FilterMatchState.MATCH_FOUND:
+        if int(response.sanitization_result.filter_match_state) == 2:
+            # You can customize this message or return the 'invocation_result' from MA
+            return None, "Policy Violation: The request or response contains restricted content."
+        
+        # Return the potentially redacted/sanitized text
+            #return response.sanitization_result.sanitized_user_prompt_data.text, None
+        return text, None
+
+    except Exception as e:
+        print(f"Model Armor Error: {e}")
+        return text, None # Fail open or closed based on your preference
+
+
 
 async def trace_callback(context: CallbackContext):
     """
@@ -195,9 +246,14 @@ def chat():
     session_id = session.id  # Use the already created session
     print(f"Session ID: {session_id}")  # Log the session ID
 
+    # --- STEP 1: SHIELD INPUT ---
+    sanitized_input, error = sanitize_with_model_armor(user_input, user_id)
+    if error:
+        return jsonify({"reply": error, "narrative": [{"agent": "Security", "action": "Blocking restricted input", "type": "system_event"}]})
+
     content = genai_types.Content(
         role='user',  # Standard role identifier for user input
-        parts=[genai_types.Part(text=user_input)]  # The actual text content
+        parts=[genai_types.Part(text=sanitized_input)]  # The actual text content
     )
 
     #print("****RESPONSE1******")
@@ -242,6 +298,13 @@ def chat():
                     for part in event.content.parts:
                         if hasattr(part, 'text') and part.text:
                             final_text = part.text
+
+            # --- STEP 2: SHIELD OUTPUT ---
+            # Inspect the final answer from the orchestrator before the user sees it
+            sanitized_output, output_error = sanitize_with_model_armor(final_text, user_id)
+            if output_error:
+                return "This response was redacted due to security policy constraints."
+            return sanitized_output
         except Exception as e:
             print(f"Error during runner.run_async: {e}")
             raise  # Re-raise the exception to signal failure
