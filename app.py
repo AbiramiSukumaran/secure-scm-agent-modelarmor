@@ -88,7 +88,7 @@ def sanitize_with_model_armor(text, user_id):
             # You can customize this message or return the 'invocation_result' from MA
             return None, "Policy Violation: The request or response contains restricted content."
         
-        # Return the potentially redacted/sanitized text
+        # Return the potentially sanitized text
             #return response.sanitization_result.sanitized_user_prompt_data.text, None
         return text, None
 
@@ -303,7 +303,7 @@ def chat():
             # Inspect the final answer from the orchestrator before the user sees it
             sanitized_output, output_error = sanitize_with_model_armor(final_text, user_id)
             if output_error:
-                return "This response was redacted due to security policy constraints."
+                return "This response was blocked due to security policy constraints."
             return sanitized_output
         except Exception as e:
             print(f"Error during runner.run_async: {e}")
